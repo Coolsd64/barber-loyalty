@@ -17,11 +17,16 @@ input,select,button{width:100%;font:inherit;padding:12px;margin-top:8px;border-r
 input,select{background:var(--card);color:var(--ink)}
 button{background:var(--blue);color:#fff}
 button.warn{background:var(--red);border-color:var(--red)}
+button.eye{width:auto;display:inline-block;padding:8px 12px;font-size:14px;margin:0 0 0 8px;background:transparent;color:var(--blue)}
 nav{display:flex;gap:6px}
 nav button{margin:0;flex:1}
 label{display:block;margin-top:8px}
 label input,label select{margin-top:4px}
-.big{font-size:36px;text-align:center;font-weight:800;margin:8px 0}
+.big{font-size:32px;text-align:center;font-weight:800;margin:8px 0}
+.pinrow{text-align:center;font-size:28px;font-weight:800;letter-spacing:4px}
+.dots{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
+.dot{aspect-ratio:1;border-radius:50%;border:2px dashed var(--ink);display:grid;place-items:center;font-size:12px;font-weight:700;text-align:center;overflow:hidden}
+.dot.on{border:3px solid var(--red);color:var(--red)}
 .custs p{margin:6px 0}
 .custs button{width:auto;padding:6px 10px;font-size:14px}
 #qr{background:#fff;padding:12px;width:max-content;margin:12px auto}
@@ -62,32 +67,47 @@ async function logout() {
   location.href = location.pathname;
 }
 
-/* ---------- Customer: private card page (#card=KEY) ---------- */
+/* ---------- Customer panel (opened from the card QR or link: #card=KEY) ---------- */
 async function customer(key) {
   const [c] = await rpc('my_card', { p_card: key });
-  if (!c) return app.innerHTML = '<section>Card not found. Go back and open your card again.</section>';
+  if (!c) return app.innerHTML = '<section>Card not found. Open your card again from the home page.</section>';
   const left = Math.max(0, c.stamps_needed - c.card_stamps);
-  const reward = c.reward_type === 'discount' ? c.discount_percent + '% off' : 'a free cut';
+  const rewardName = c.reward_type === 'discount' ? c.discount_percent + '% off' : 'Free';
+  let dots = '';
+  for (let i = 1; i <= c.stamps_needed; i++) {
+    const filled = i <= c.card_stamps;
+    const last = i === c.stamps_needed;
+    dots += `<span class="dot ${filled ? 'on' : ''}">${last ? rewardName : filled ? '✂' : i}</span>`;
+  }
   app.innerHTML = `<section><h1>${esc(c.shop_name)}</h1>
-    <p class="big">${c.card_stamps} / ${c.stamps_needed}</p>
-    <p>${left ? left + ' more cuts to ' + reward + '.' : 'Your reward is ready.'}</p>
+    <div class="dots">${dots}</div>
+    <p>${left ? left + ' more cuts to your reward.' : 'Your reward is ready.'}</p>
     <h3>My PIN (keep it private)</h3>
-    <p class="big">${esc(c.card_pin)}</p>
+    <p class="pinrow"><span id="pin">••••</span><button class="eye" id="eye">👁 Show</button></p>
     <h3>Show this QR to your barber</h3>
     <div id="qr"></div>
-    ${left === 0 ? '<button id="gr">Get reward code</button><p class="big" id="code"></p>' : ''}
+    ${left === 0 ? `<h3>Get your reward</h3>
+      <input id="rpin" inputmode="numeric" maxlength="4" placeholder="Your PIN">
+      <button id="gr">Get reward code</button>
+      <p class="big" id="code"></p>` : ''}
     <button id="ref">Refresh</button></section>`;
-  new QRCode($('qr'), { text: location.origin + location.pathname + '#stamp=' + c.stamp_token, width: 200, height: 200 });
+  let shown = false;
+  $('eye').onclick = () => {
+    shown = !shown;
+    $('pin').textContent = shown ? c.card_pin : '••••';
+    $('eye').textContent = shown ? '🙈 Hide' : '👁 Show';
+  };
+  new QRCode($('qr'), { text: location.origin + location.pathname + '#card=' + key, width: 200, height: 200 });
   on('ref', () => customer(key));
   if (left === 0) on('gr', async () => {
-    const r = await rpc('customer_reward', { p_card: key });
+    const r = await rpc('customer_reward', { p_card: key, p_pin: $('rpin').value.trim() });
     if (!r.ok) throw new Error(r.msg);
     $('code').textContent = r.code;
     say('Show this code to your barber.');
   });
 }
 
-/* ---------- Home: customer get/open card, or staff login ---------- */
+/* ---------- Home: customer gets or opens a card, or staff log in ---------- */
 function home() {
   app.innerHTML = `<section><h1>Barber Loyalty</h1>
     <h3>Get my card</h3>
@@ -175,9 +195,9 @@ async function barber(tab = 'barber') {
   on('scan', scan);
 }
 
-// Barber view: counts and redeem only. Never shows the PIN, the card link or the phone.
-async function showCard(t) {
-  const [c] = await rpc('stamp_card_info', { p_token: t });
+// Barber view: counts and redeem only. Never shows the PIN or the phone number.
+async function showCard(key) {
+  const [c] = await rpc('stamp_card_info', { p_card: key });
   if (!c) throw new Error('Card not found.');
   const full = c.card_stamps >= c.stamps_needed;
   $('c').innerHTML = `<section><h2>${c.card_stamps} of ${c.stamps_needed} cuts</h2>
@@ -185,11 +205,11 @@ async function showCard(t) {
       ? '<p>Card is full. Ask the customer for their reward code.</p><input id="cd" inputmode="numeric" placeholder="Reward code"><button id="rd">Redeem reward</button>'
       : '<button id="st">Add stamp</button>'}
     </section>`;
-  if (!full) on('st', async () => { await rpc('add_stamp', { p_token: t }); await showCard(t); say('Stamp added.'); });
+  if (!full) on('st', async () => { await rpc('add_stamp', { p_card: key }); await showCard(key); say('Stamp added.'); });
   if (full) on('rd', async () => {
-    const r = await rpc('redeem', { p_token: t, p_code: $('cd').value.trim() });
+    const r = await rpc('redeem', { p_card: key, p_code: $('cd').value.trim() });
     if (r !== 'ok') throw new Error(r);
-    await showCard(t);
+    await showCard(key);
     say('Reward redeemed.');
   });
 }
@@ -297,7 +317,6 @@ const reloadAdmin = async () => admin(await rpc('admin_list_shops'));
 
 /* ---------- Start ---------- */
 async function start() {
-  if (location.hash.includes('stamp=')) return app.innerHTML = '<section>Show this QR to your barber.</section>';
   const card = location.hash.match(/card=([0-9a-f-]{36})/i);
   if (card) return customer(card[1]);
   const { data } = await db.auth.getSession();
