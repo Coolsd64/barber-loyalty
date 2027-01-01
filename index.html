@@ -29,7 +29,7 @@ label input,label select{margin-top:4px}
 .dot.on{border:3px solid var(--red);color:var(--red)}
 .custs p{margin:6px 0}
 .custs button{width:auto;padding:6px 10px;font-size:14px}
-#qr{background:#fff;padding:12px;width:max-content;margin:12px auto}
+.qr{background:#fff;padding:12px;width:max-content;margin:12px auto}
 video{width:100%;border-radius:10px}
 #msg{font-weight:700;color:var(--red);min-height:1.4em}
 </style>
@@ -51,6 +51,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'
 const tokenOf = s => (s.match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i) || [])[0];
 const year = () => new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10);
 const digits = id => $(id).value.replace(/\D/g, '').slice(-10);
+const cardUrl = key => location.origin + location.pathname + '#card=' + key;
 
 // Calls a database function; throws with the database's message on error.
 async function rpc(name, args = {}) {
@@ -67,25 +68,25 @@ async function logout() {
   location.href = location.pathname;
 }
 
-/* ---------- Customer panel (opened from the card QR or link: #card=KEY) ---------- */
+/* ---------- Customer card (opened only by scanning the QR: #card=KEY) ---------- */
 async function customer(key) {
-  const [c] = await rpc('my_card', { p_card: key });
-  if (!c) return app.innerHTML = '<section>Card not found. Open your card again from the home page.</section>';
-  const left = Math.max(0, c.stamps_needed - c.card_stamps);
-  const rewardName = c.reward_type === 'discount' ? c.discount_percent + '% off' : 'Free';
+  const [c] = await rpc('customer_open', { p_card: key });
+  if (!c) return app.innerHTML = '<section>This card link is not valid. Ask your barber for a new QR.</section>';
+  const left = Math.max(0, c.out_needed - c.out_stamps);
+  const rewardName = c.out_type === 'discount' ? c.out_percent + '% off' : 'Free';
   let dots = '';
-  for (let i = 1; i <= c.stamps_needed; i++) {
-    const filled = i <= c.card_stamps;
-    const last = i === c.stamps_needed;
+  for (let i = 1; i <= c.out_needed; i++) {
+    const filled = i <= c.out_stamps;
+    const last = i === c.out_needed;
     dots += `<span class="dot ${filled ? 'on' : ''}">${last ? rewardName : filled ? '✂' : i}</span>`;
   }
-  app.innerHTML = `<section><h1>${esc(c.shop_name)}</h1>
+  app.innerHTML = `<section><h1>${esc(c.out_shop)}</h1>
     <div class="dots">${dots}</div>
     <p>${left ? left + ' more cuts to your reward.' : 'Your reward is ready.'}</p>
     <h3>My PIN (keep it private)</h3>
     <p class="pinrow"><span id="pin">••••</span><button class="eye" id="eye">👁 Show</button></p>
     <h3>Show this QR to your barber</h3>
-    <div id="qr"></div>
+    <div class="qr" id="qr"></div>
     ${left === 0 ? `<h3>Get your reward</h3>
       <input id="rpin" inputmode="numeric" maxlength="4" placeholder="Your PIN">
       <button id="gr">Get reward code</button>
@@ -94,10 +95,10 @@ async function customer(key) {
   let shown = false;
   $('eye').onclick = () => {
     shown = !shown;
-    $('pin').textContent = shown ? c.card_pin : '••••';
+    $('pin').textContent = shown ? c.out_pin : '••••';
     $('eye').textContent = shown ? '🙈 Hide' : '👁 Show';
   };
-  new QRCode($('qr'), { text: location.origin + location.pathname + '#card=' + key, width: 200, height: 200 });
+  new QRCode($('qr'), { text: cardUrl(key), width: 200, height: 200 });
   on('ref', () => customer(key));
   if (left === 0) on('gr', async () => {
     const r = await rpc('customer_reward', { p_card: key, p_pin: $('rpin').value.trim() });
@@ -107,42 +108,12 @@ async function customer(key) {
   });
 }
 
-/* ---------- Home: customer gets or opens a card, or staff log in ---------- */
-function home() {
-  app.innerHTML = `<section><h1>Barber Loyalty</h1>
-    <h3>Get my card</h3>
-    <p>Enter the phone number your barber added.</p>
-    <input id="cp" type="tel" placeholder="10-digit phone">
-    <button id="claim">Get my card</button>
-    <h3>Already have a card?</h3>
-    <input id="rp" type="tel" placeholder="10-digit phone">
-    <input id="rpin" inputmode="numeric" maxlength="4" placeholder="Your PIN">
-    <button id="rec">Open my card</button>
-    <h3>Barber or owner</h3>
-    <button id="staff">Staff log in</button></section>`;
-  on('claim', async () => {
-    const p = digits('cp');
-    if (p.length < 10) throw new Error('Enter the 10-digit number.');
-    const r = await rpc('customer_claim', { p_phone: p });
-    if (!r.ok) throw new Error(r.msg);
-    location.hash = 'card=' + r.card_key;
-  });
-  on('rec', async () => {
-    const r = await rpc('customer_recover', { p_phone: digits('rp'), p_pin: $('rpin').value.trim() });
-    if (!r.ok) throw new Error(r.msg);
-    location.hash = 'card=' + r.card_key;
-  });
-  on('staff', () => login());
-}
-
-/* ---------- Staff login ---------- */
+/* ---------- Staff login (the only login page) ---------- */
 function login() {
-  app.innerHTML = `<section><h1>Staff log in</h1>
+  app.innerHTML = `<section><h1>Barber Loyalty</h1><p>Staff log in</p>
     <input id="em" type="email" placeholder="Email">
     <input id="pw" type="password" placeholder="Password">
-    <button id="go">Log in</button>
-    <button id="back">Back</button></section>`;
-  on('back', home);
+    <button id="go">Log in</button></section>`;
   on('go', async () => {
     const { error } = await db.auth.signInWithPassword({ email: $('em').value.trim(), password: $('pw').value });
     if (error) throw error;
@@ -185,17 +156,18 @@ async function barber(tab = 'barber') {
   $('v').innerHTML = `<section><h1>Barber</h1>
     <button id="scan">Scan customer QR</button>
     <video id="cam" playsinline hidden></video>
-    <input id="ph" type="tel" placeholder="Or customer phone (10 digits)">
-    <button id="find">Find or add customer</button></section><div id="c"></div>`;
+    <input id="ph" type="tel" placeholder="New customer phone (10 digits)">
+    <button id="find">Add customer</button></section><div id="c"></div>`;
   on('find', async () => {
     const p = digits('ph');
     if (p.length < 10) throw new Error('Enter the 10-digit number.');
     await showCard(await rpc('add_customer', { p_phone: p }));
+    say('New customer added. Ask them to scan the QR below.');
   });
   on('scan', scan);
 }
 
-// Barber view: counts and redeem only. Never shows the PIN or the phone number.
+// Barber view: counts, stamp and redeem. Never shows the PIN or the phone number.
 async function showCard(key) {
   const [c] = await rpc('stamp_card_info', { p_card: key });
   if (!c) throw new Error('Card not found.');
@@ -204,7 +176,9 @@ async function showCard(key) {
     ${full
       ? '<p>Card is full. Ask the customer for their reward code.</p><input id="cd" inputmode="numeric" placeholder="Reward code"><button id="rd">Redeem reward</button>'
       : '<button id="st">Add stamp</button>'}
-    </section>`;
+    <h3>Customer scans this to open their card</h3>
+    <div class="qr" id="bqr"></div></section>`;
+  new QRCode($('bqr'), { text: cardUrl(key), width: 160, height: 160 });
   if (!full) on('st', async () => { await rpc('add_stamp', { p_card: key }); await showCard(key); say('Stamp added.'); });
   if (full) on('rd', async () => {
     const r = await rpc('redeem', { p_card: key, p_code: $('cd').value.trim() });
@@ -266,7 +240,7 @@ async function showCustomers(s, id) {
     : '<p>No customers yet.</p>';
   box.querySelectorAll('[data-ph]').forEach(b => b.onclick = async () => {
     try {
-      if (!confirm('Reset the PIN for ' + b.dataset.ph + '? The customer will get a new one.')) return;
+      if (!confirm('Reset the PIN for ' + b.dataset.ph + '? A new PIN is created when the customer next opens their card.')) return;
       await rpc('admin_reset_pin', { p_shop: id, p_phone: b.dataset.ph });
       say('PIN reset.');
     } catch (e) { say(e.message); }
@@ -320,7 +294,7 @@ async function start() {
   const card = location.hash.match(/card=([0-9a-f-]{36})/i);
   if (card) return customer(card[1]);
   const { data } = await db.auth.getSession();
-  if (!data.session) return home();
+  if (!data.session) return login();
   const a = await db.rpc('admin_list_shops');
   if (!a.error) return admin(a.data);
   const s = await db.rpc('my_staff');
